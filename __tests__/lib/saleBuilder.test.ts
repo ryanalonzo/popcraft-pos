@@ -41,7 +41,7 @@ describe('buildSaleFromCart', () => {
   });
 
   it('snapshots a bulk-priced quantity as one line at the tier price', () => {
-    // "₱80 each, ₱75 each at 2+": qty 2 → one line, 2 × 75 = ₱150.
+    // base ₱80, "2 for ₱150": qty 2 → one line, 2 × 75 = ₱150.
     const item = makeItem({
       price_centavos: 8000,
       price_tiers: [{ min_quantity: 2, unit_price_centavos: 7500 }],
@@ -58,31 +58,26 @@ describe('buildSaleFromCart', () => {
     expect(sale.subtotal_centavos).toBe(15000);
   });
 
-  it('keeps every unit on the tier above the threshold — one line, no remainder', () => {
-    // qty 3 of "2+ at ₱75" (base 80) → 3 × 75 = ₱225 on a single line.
+  it('splits a partial bundle into a tier line and a base line', () => {
+    // qty 3 of "2 for ₱45" (base ₱25) → 2 @ 22.50 + 1 @ 25 = ₱70.
     const item = makeItem({
-      price_centavos: 8000,
-      price_tiers: [{ min_quantity: 2, unit_price_centavos: 7500 }],
+      price_centavos: 2500,
+      price_tiers: [{ min_quantity: 2, unit_price_centavos: 2250 }],
     });
     const sale = buildSaleFromCart({
       cartLines: [makeLine(item, 3)],
       paymentMethod: 'cash',
       cashierId: 'C-MARIA',
-      amountTendered: 50000,
+      amountTendered: 10000,
     });
-    expect(sale.lines).toHaveLength(1);
-    expect(sale.lines[0]).toMatchObject({
-      item_id: item.id,
-      quantity: 3,
-      unit_price_centavos: 7500,
-      line_total_centavos: 22500,
-    });
-    // Every emitted line keeps line_total == unit_price × quantity.
+    expect(sale.lines).toHaveLength(2);
+    expect(sale.lines[0]).toMatchObject({ quantity: 2, unit_price_centavos: 2250, line_total_centavos: 4500 });
+    expect(sale.lines[1]).toMatchObject({ quantity: 1, unit_price_centavos: 2500, line_total_centavos: 2500 });
     for (const l of sale.lines) {
       expect(l.line_total_centavos).toBe(l.unit_price_centavos * l.quantity);
     }
-    expect(sale.subtotal_centavos).toBe(22500);
-    expect(sale.total_centavos).toBe(22500);
+    expect(sale.subtotal_centavos).toBe(7000);
+    expect(sale.total_centavos).toBe(7000);
   });
 
   it('snapshots the discounted price for an item on sale (markdown)', () => {

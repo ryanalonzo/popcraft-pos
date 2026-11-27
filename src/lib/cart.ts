@@ -9,10 +9,9 @@ import type { CartLine, Item, ItemMarkdown } from '@/types';
 
 /**
  * A run of units within a line that share one unit price — the output of
- * pricing a quantity against an item's bulk tiers. Every unit on a line is
- * charged the same rate today (the tier that its quantity qualifies for, or
- * the base price), so a line yields exactly one group; the list shape is kept
- * so receipts stay correct if mixed-price lines ever return.
+ * pricing a quantity against an item's bulk tiers. A line can yield several
+ * groups: whole bundles at their tier rate plus leftover pieces at the base
+ * price (e.g. qty 3 of "2 for ₱45" → 2 @ ₱22.50 + 1 @ ₱25).
  */
 export interface PriceGroup {
   quantity: number;
@@ -67,49 +66,40 @@ export function effectiveUnitPrice(item: Item, now: Date = new Date()): number {
 }
 
 /**
- * Decompose buying `quantity` of an item into priced groups, applying any
- * quantity-break tier the store has configured.
+ * Decompose buying `quantity` of an item into priced groups, applying the
+ * item's bulk tiers as **bundles**.
  *
- * A tier is a **threshold**, not a bundle: `min_quantity` is the point at
- * which the tier's per-piece price kicks in, and `unit_price_centavos` is
- * that per-piece price — exactly what the store admin shows ("2+ pcs →
- * ₱75.00 each") and what the web POS charges. Buying 2 of an item with a
- * `{ min_quantity: 2, unit_price_centavos: 7500 }` tier is 2 × ₱75 = ₱150,
- * and buying 3 is 3 × ₱75 = ₱225 — the tier applies to *every* unit once
- * the threshold is met, with no odd unit left at the base price.
+ * A tier `{ min_quantity: N, unit_price_centavos: P }` means "N pieces for
+ * N × P" — P is the per-piece price inside a full set, exactly what the store
+ * admin enters ("2 pieces at 22.50 each = 2 for 45"). Whole bundles are taken
+ * greedily from the largest tier down; pieces that don't complete a bundle
+ * are charged `effectiveUnitPrice` (the base price after any active "on sale"
+ * markdown). A markdown never stacks on a tier rate.
  *
- * With several tiers, the highest one the quantity qualifies for wins and
- * prices the whole line (5+ beats 2+ at qty 6). Below the lowest tier every
- * unit is priced at `effectiveUnitPrice` — i.e. after any active "on sale"
- * markdown. Tier prices are explicit multi-buy deals and are used as-is; a
- * markdown does not stack on top of them.
- *
- * The return type stays a list of groups so receipts and the cart line can
- * render mixed pricing if tiers ever grow bundle semantics again; today a
- * non-zero quantity always yields exactly one group.
+ * Mirrors `Item::lineTotalForQuantity()` in popcraft-api (and the web POS's
+ * `lineTotal`) so an offline tablet sale totals the same as the server.
  *
  * @param item     - the catalog item (its `price_tiers`/`markdown` may be undefined)
  * @param quantity - units being purchased
  * @param now      - clock for evaluating the markdown window (defaults to now)
  * @returns priced groups whose quantities sum to `quantity` (empty for qty 0)
  * @example
- *   // base 8000, tier { min_quantity: 2, unit_price_centavos: 7500 }: "80 each, 75 each at 2+"
- *   priceLine(item, 1) // [{ quantity: 1, unit_price_centavos: 8000 }]
- *   priceLine(item, 2) // [{ quantity: 2, unit_price_centavos: 7500 }]  // ₱150
- *   priceLine(item, 3) // [{ quantity: 3, unit_price_centavos: 7500 }]  // ₱225
+ *   // base 2500, tier { min_quantity: 2, unit_price_centavos: 2250 }: "2 for 45"
+ *   priceLine(item, 1) // [{ quantity: 1, unit_price_centavos: 2500 }]                       // ₱25
+ *   priceLine(item, 2) // [{ quantity: 2, unit_price_centavos: 2250 }]                       // ₱45
+ *   priceLine(item, 3) // [{ quantity: 2, unit_price_centavos: 2250 }, { quantity: 1, unit_price_centavos: 2500 }] // ₱70
+ *   priceLine(item, 4) // [{ quantity: 4, unit_price_centavos: 2250 }]                       // ₱90
  */
 export function priceLine(
   item: Item,
   quantity: number,
   now: Date = new Date(),
 ): PriceGroup[] {
-  const qty = Math.max(0, Math.floor(quantity));
-  if (qty === 0) return [];
+  let remaining = Math.max(0, Math.floor(quantity));
+  if (remaining === 0) return [];
 
-  const basePrice = effectiveUnitPrice(item, now);
-
-  // Highest threshold first, cheapest first among equal thresholds, so the
-  // first tier the quantity reaches is the best one on offer.
+  // Largest bundle first; among equal sizes the cheaper tier wins (the
+  // pricier one then has nothing left to fill).
   const tiers = (item.price_tiers ?? [])
     .filter((t) => t.min_quantity >= 1)
     .slice()
@@ -119,10 +109,22 @@ export function priceLine(
         a.unit_price_centavos - b.unit_price_centavos,
     );
 
-  const tier = tiers.find((t) => qty >= t.min_quantity);
-  const unitPrice = tier ? tier.unit_price_centavos : basePrice;
+  const groups: PriceGroup[] = [];
+  const push = (qty: number, unit: number) => {
+    const last = groups[groups.length - 1];
+    if (last && last.unit_price_centavos === unit) last.quantity += qty;
+    else groups.push({ quantity: qty, unit_price_centavos: unit });
+  };
 
-  return [{ quantity: qty, unit_price_centavos: unitPrice }];
+  for (const tier of tiers) {
+    if (remaining < tier.min_quantity) continue;
+    const pieces = Math.floor(remaining / tier.min_quantity) * tier.min_quantity;
+    push(pieces, tier.unit_price_centavos);
+    remaining -= pieces;
+  }
+  if (remaining > 0) push(remaining, effectiveUnitPrice(item, now));
+
+  return groups;
 }
 
 /**

@@ -47,16 +47,26 @@ describe('calculateLineTotal', () => {
     expect(calculateLineTotal(makeLine(24950, 0))).toBe(0);
   });
 
-  it('charges every unit at the tier rate once the threshold is met', () => {
-    // "₱80 each, ₱75 each at 2+" → qty 2 is 2 × 75 = ₱150.
+  it('charges a full bundle at the tier rate', () => {
+    // base ₱80, "2 for ₱150" → qty 2 is 2 × 75 = ₱150.
     const item = makeItem(8000, [{ min_quantity: 2, unit_price_centavos: 7500 }]);
     expect(calculateLineTotal({ item, quantity: 2 })).toBe(15000);
   });
 
-  it('keeps the tier rate above the threshold — no odd unit at base', () => {
-    // qty 3 of "2+ at ₱75" (base 80) → 3 × 75 = ₱225, not 150 + 80.
+  it('charges a piece that does not complete a bundle at base', () => {
+    // qty 3 of "2 for ₱150" (base 80) → 150 + 80 = ₱230.
     const item = makeItem(8000, [{ min_quantity: 2, unit_price_centavos: 7500 }]);
-    expect(calculateLineTotal({ item, quantity: 3 })).toBe(22500);
+    expect(calculateLineTotal({ item, quantity: 3 })).toBe(23000);
+  });
+
+  it('bills the Y2k hairclip "2 for ₱45" (base ₱25) per full set (regression: client report)', () => {
+    // Client rang 3 and got ₱67.50 (3 × 22.50). Admin + server say 45 + 25.
+    const item = makeItem(2500, [{ min_quantity: 2, unit_price_centavos: 2250 }]);
+    expect(calculateLineTotal({ item, quantity: 1 })).toBe(2500);
+    expect(calculateLineTotal({ item, quantity: 2 })).toBe(4500);
+    expect(calculateLineTotal({ item, quantity: 3 })).toBe(7000);
+    expect(calculateLineTotal({ item, quantity: 4 })).toBe(9000);
+    expect(calculateLineTotal({ item, quantity: 5 })).toBe(11500);
   });
 });
 
@@ -79,15 +89,17 @@ describe('priceLine', () => {
     expect(priceLine(item, 1)).toEqual([{ quantity: 1, unit_price_centavos: 8000 }]);
   });
 
-  it('prices the whole line at the tier rate above the threshold', () => {
-    // "2+ at ₱75" is a threshold, not a pair: qty 3 is 3 × 75, no odd unit.
+  it('splits whole bundles from leftover pieces', () => {
     const item = makeItem(8000, [{ min_quantity: 2, unit_price_centavos: 7500 }]);
-    expect(priceLine(item, 3)).toEqual([{ quantity: 3, unit_price_centavos: 7500 }]);
+    expect(priceLine(item, 3)).toEqual([
+      { quantity: 2, unit_price_centavos: 7500 },
+      { quantity: 1, unit_price_centavos: 8000 },
+    ]);
     expect(priceLine(item, 4)).toEqual([{ quantity: 4, unit_price_centavos: 7500 }]);
   });
 
-  it('takes the highest tier the quantity qualifies for', () => {
-    // base 8000; "2+ at ₱75", "5+ at ₱70".
+  it('fills the largest bundle first, then smaller ones, then base', () => {
+    // base 8000; "2 for ₱150", "5 for ₱350".
     const tiers: PriceTier[] = [
       { min_quantity: 2, unit_price_centavos: 7500 },
       { min_quantity: 5, unit_price_centavos: 7000 },
@@ -95,7 +107,15 @@ describe('priceLine', () => {
     const item = makeItem(8000, tiers);
     expect(priceLine(item, 4)).toEqual([{ quantity: 4, unit_price_centavos: 7500 }]);
     expect(priceLine(item, 5)).toEqual([{ quantity: 5, unit_price_centavos: 7000 }]);
-    expect(priceLine(item, 6)).toEqual([{ quantity: 6, unit_price_centavos: 7000 }]);
+    expect(priceLine(item, 6)).toEqual([
+      { quantity: 5, unit_price_centavos: 7000 },
+      { quantity: 1, unit_price_centavos: 8000 },
+    ]);
+    expect(priceLine(item, 8)).toEqual([
+      { quantity: 5, unit_price_centavos: 7000 },
+      { quantity: 2, unit_price_centavos: 7500 },
+      { quantity: 1, unit_price_centavos: 8000 },
+    ]);
   });
 
   it('is order-independent — unsorted tiers resolve the same', () => {
@@ -103,8 +123,10 @@ describe('priceLine', () => {
       { min_quantity: 5, unit_price_centavos: 7000 },
       { min_quantity: 2, unit_price_centavos: 7500 },
     ]);
-    expect(priceLine(unsorted, 6)).toEqual([{ quantity: 6, unit_price_centavos: 7000 }]);
-    expect(priceLine(unsorted, 3)).toEqual([{ quantity: 3, unit_price_centavos: 7500 }]);
+    expect(priceLine(unsorted, 7)).toEqual([
+      { quantity: 5, unit_price_centavos: 7000 },
+      { quantity: 2, unit_price_centavos: 7500 },
+    ]);
   });
 
   it('takes the cheaper of two tiers sharing a threshold', () => {
@@ -115,9 +137,7 @@ describe('priceLine', () => {
     expect(priceLine(item, 2)).toEqual([{ quantity: 2, unit_price_centavos: 7200 }]);
   });
 
-  it('bills "2+ at ₱75" as ₱150 for a pair, not ₱75 (regression: undercharge bug)', () => {
-    // The exact real-store config from the Hestia charm: base ₱80, "2+ pcs
-    // → ₱75.00 each". The web POS charges ₱150; the tablet must agree.
+  it('bills a "2 for ₱150" pair as ₱150, not ₱75 (regression: undercharge bug)', () => {
     const item = makeItem(8000, [{ min_quantity: 2, unit_price_centavos: 7500 }]);
     expect(priceLine(item, 2)).toEqual([{ quantity: 2, unit_price_centavos: 7500 }]);
     expect(calculateLineTotal({ item, quantity: 2 })).toBe(15000); // ₱150, not ₱75
@@ -202,7 +222,7 @@ describe('priceLine — markdowns', () => {
   });
 
   it('applies the markdown below the tier but never stacks it on the tier', () => {
-    // Base ₱100 (10% off → ₱90), plus a "2+ at ₱80 each" tier.
+    // Base ₱100 (10% off → ₱90), plus a "2 for ₱160" tier.
     const item = makeItem(
       10000,
       [{ min_quantity: 2, unit_price_centavos: 8000 }],
@@ -212,8 +232,11 @@ describe('priceLine — markdowns', () => {
     expect(priceLine(item, 1, NOW)).toEqual([{ quantity: 1, unit_price_centavos: 9000 }]);
     // qty 2: the tier wins and is used as-is (₱80, NOT ₱72).
     expect(priceLine(item, 2, NOW)).toEqual([{ quantity: 2, unit_price_centavos: 8000 }]);
-    // qty 3: still every unit at the tier rate — the markdown does not resurface.
-    expect(priceLine(item, 3, NOW)).toEqual([{ quantity: 3, unit_price_centavos: 8000 }]);
+    // qty 3: one bundle + one leftover at the marked-down base.
+    expect(priceLine(item, 3, NOW)).toEqual([
+      { quantity: 2, unit_price_centavos: 8000 },
+      { quantity: 1, unit_price_centavos: 9000 },
+    ]);
   });
 });
 
