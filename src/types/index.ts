@@ -16,25 +16,18 @@ export interface Renter {
 }
 
 /**
- * One quantity-break tier — a "buy N or more, pay ₱X each" price break.
+ * One bulk-pricing tier — an "N for ₱X" bundle deal.
  *
- * `min_quantity` is a **threshold**, not a bundle size, and
- * `unit_price_centavos` is the **per-piece price charged once the line
- * reaches that threshold**. The store admin renders this as "2+ pcs →
- * ₱75.00 each", i.e. `{ min_quantity: 2, unit_price_centavos: 7500 }`, and
- * charges 2 × ₱75 = ₱150 for a pair. The POS must read the field the same
- * way the web POS does or the two registers disagree on the total.
- *
- * The base `price_centavos` applies only below the lowest tier ("base price
- * of ₱80.00 applies below the lowest tier"); at or above a threshold every
- * unit on the line gets the tier rate, with no odd unit left at base. When
- * more than one tier qualifies the highest threshold wins. See `priceLine`
- * in `@/lib/cart`.
+ * Tiers are **bundles**: `{ min_quantity: 2, unit_price_centavos: 2250 }` is
+ * "2 for ₱45". Whole bundles are taken from the largest tier down and pieces
+ * that don't complete a bundle pay the base `price_centavos` — so 3 pieces is
+ * ₱45 + ₱25 = ₱70. Matches `Item::lineTotalForQuantity()` in popcraft-api.
+ * See `priceLine` in `@/lib/cart`.
  */
 export interface PriceTier {
-  /** Lowest line quantity at which this tier's price applies (the "2" in "2+"). */
+  /** Pieces in one bundle (the "2" in "2 for ₱45"). */
   min_quantity: number;
-  /** Per-piece price (centavos) charged for every unit once `min_quantity` is met. */
+  /** Per-piece price (centavos) inside a full bundle; a bundle costs `min_quantity` × this. */
   unit_price_centavos: number;
 }
 
