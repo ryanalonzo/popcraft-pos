@@ -9,7 +9,7 @@
  * All helpers here are local-only — they never touch the network.
  */
 
-import { openDatabase } from '@/lib/db';
+import { openDatabase, runWrite } from '@/lib/db';
 import type { Sale } from '@/types';
 
 export interface PendingSaleRecord {
@@ -45,8 +45,7 @@ function rowToRecord(row: PendingRow): PendingSaleRecord | null {
 
 /** Insert (or update) a sale in the offline queue. */
 export async function enqueueSale(sale: Sale, error?: string): Promise<void> {
-  const db = await openDatabase();
-  await db.runAsync(
+  await runWrite(
     `INSERT INTO pending_sales (id, payload, created_at, retry_count, last_error)
       VALUES (?, ?, ?, 0, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -74,8 +73,7 @@ export async function getPendingSales(): Promise<PendingSaleRecord[]> {
 
 /** Remove a successfully-synced sale from the queue. */
 export async function markSaleSynced(saleId: string): Promise<void> {
-  const db = await openDatabase();
-  await db.runAsync('DELETE FROM pending_sales WHERE id = ?', [saleId]);
+  await runWrite('DELETE FROM pending_sales WHERE id = ?', [saleId]);
 }
 
 /** Bump `retry_count` and record the latest failure for a sale. */
@@ -83,8 +81,7 @@ export async function incrementRetry(
   saleId: string,
   error: string,
 ): Promise<void> {
-  const db = await openDatabase();
-  await db.runAsync(
+  await runWrite(
     `UPDATE pending_sales
        SET retry_count = retry_count + 1,
            last_error  = ?

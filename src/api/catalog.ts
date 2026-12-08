@@ -8,7 +8,7 @@
  * a round trip.
  */
 
-import { openDatabase } from '@/lib/db';
+import { openDatabase, runTransaction, runWrite } from '@/lib/db';
 import type { Item, ItemMarkdown, PriceTier, Renter } from '@/types';
 
 const LAST_SYNC_KEY = 'last_sync_at';
@@ -119,12 +119,16 @@ function rowToItem(row: ItemRow): Item {
 /**
  * Look up a single item by either its SKU (`code`) or its raw scanner
  * barcode (`barcode_value`). Manual entry hits `code`; hardware scanner
- * input hits `barcode_value`. Returns null for unknown values.
+ * input hits `barcode_value`. SKUs aren't unique, so when several rows
+ * match, the most recently updated one wins. Returns null for unknown values.
  */
 export async function getItemByCode(code: string): Promise<Item | null> {
   const db = await openDatabase();
   const row = await db.getFirstAsync<ItemRow>(
-    'SELECT * FROM items WHERE (code = ? OR barcode_value = ?) AND is_active = 1 LIMIT 1',
+    `SELECT * FROM items
+      WHERE (code = ? OR barcode_value = ?) AND is_active = 1
+      ORDER BY updated_at DESC
+      LIMIT 1`,
     [code, code],
   );
   return row ? rowToItem(row) : null;
@@ -181,9 +185,8 @@ export async function getAllRenters(): Promise<Renter[]> {
 /** Insert-or-update a batch of items in a single transaction. */
 export async function upsertItems(items: Item[]): Promise<void> {
   if (items.length === 0) return;
-  const db = await openDatabase();
   const syncedAt = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await runTransaction(async (db) => {
     for (const item of items) {
       await db.runAsync(
         `INSERT INTO items
@@ -236,8 +239,7 @@ export async function decrementItemStock(
   deltas: { itemId: string; quantity: number }[],
 ): Promise<void> {
   if (deltas.length === 0) return;
-  const db = await openDatabase();
-  await db.withTransactionAsync(async () => {
+  await runTransaction(async (db) => {
     for (const { itemId, quantity } of deltas) {
       if (quantity <= 0) continue;
       await db.runAsync(
@@ -253,9 +255,8 @@ export async function decrementItemStock(
 /** Insert-or-update a batch of renters in a single transaction. */
 export async function upsertRenters(renters: Renter[]): Promise<void> {
   if (renters.length === 0) return;
-  const db = await openDatabase();
   const syncedAt = new Date().toISOString();
-  await db.withTransactionAsync(async () => {
+  await runTransaction(async (db) => {
     for (const renter of renters) {
       await db.runAsync(
         `INSERT INTO renters (id, name, is_active, created_at, synced_at)
@@ -289,8 +290,7 @@ export async function getLastSyncTime(): Promise<string | null> {
 
 /** Persist the timestamp of a successful sync. */
 export async function setLastSyncTime(iso: string): Promise<void> {
-  const db = await openDatabase();
-  await db.runAsync(
+  await runWrite(
     `INSERT INTO sync_state (key, value) VALUES (?, ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
     [LAST_SYNC_KEY, iso],
@@ -309,17 +309,11 @@ export interface CatalogStats {
  * after switching API base URLs or recovering from corruption.
  */
 export async function clearCatalog(): Promise<void> {
-  const db = await openDatabase();
-  await db.execAsync('BEGIN');
-  try {
+  await runTransaction(async (db) => {
     await db.runAsync('DELETE FROM items');
     await db.runAsync('DELETE FROM renters');
     await db.runAsync('DELETE FROM sync_state WHERE key = ?', [LAST_SYNC_KEY]);
-    await db.execAsync('COMMIT');
-  } catch (err) {
-    await db.execAsync('ROLLBACK');
-    throw err;
-  }
+  });
 }
 
 /** Lightweight counts for the debug screen. */
